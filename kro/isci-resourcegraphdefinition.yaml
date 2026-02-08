@@ -1,0 +1,100 @@
+apiVersion: kro.io/v1alpha1
+kind: ResourceGraphDefinition
+metadata:
+  name: synology-iscsi-driver
+spec:
+  description: Deploys the Synology iSCSI CSI driver into the cluster
+  resources:
+    - name: namespace
+      resource:
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: synology-csi
+    - name: csi-driver
+      resource:
+        apiVersion: storage.k8s.io/v1
+        kind: CSIDriver
+        metadata:
+          name: csi.san.synology.com
+        spec:
+          attachRequired: true
+          podInfoOnMount: true
+          volumeLifecycleModes:
+            - Persistent
+    - name: client-info-secret
+      resource:
+        apiVersion: v1
+        kind: Secret
+        metadata:
+          name: client-info-secret
+          namespace: synology-csi
+        data:
+          client-info.yml: |-
+            clients:
+            - host: 10.0.0.2
+              port: 5000
+              https: false
+              username: cluster
+              password: <password>
+            - host: 10.0.0.6
+              port: 5000
+              https: false
+              username: cluster
+              password: <password>
+    - name: storage-class
+      resource:
+        apiVersion: storage.k8s.io/v1
+        kind: StorageClass
+        metadata:
+          name: synology-iscsi-storage
+        provisioner: csi.san.synology.com
+        parameters:
+          protocol: iscsi
+          fsType: btrfs
+          dsm: '10.0.0.2'
+          location: '/Volume 2'
+        reclaimPolicy: Retain
+        allowVolumeExpansion: false
+    - name: controller
+      resource:
+        apiVersion: apps/v1
+        kind: StatefulSet
+        metadata:
+          name: synology-csi-controller
+          namespace: synology-csi
+        spec:
+          serviceName: synology-csi-controller
+          replicas: 1
+          selector:
+            matchLabels:
+              app: synology-csi-controller
+          template:
+            metadata:
+              labels:
+                app: synology-csi-controller
+            spec:
+              serviceAccountName: csi-controller-sa
+              containers:
+                - name: csi-plugin
+                  image: synology/synology-csi:v1.2.0
+                  args:
+                    - --nodeid=NotUsed
+                    - --endpoint=$(CSI_ENDPOINT)
+                    - --client-info=/etc/synology/client-info.yml
+                    - --log-level=info
+                  env:
+                    - name: CSI_ENDPOINT
+                      value: unix:///var/lib/csi/sockets/pluginproxy/csi.sock
+                  volumeMounts:
+                    - name: client-info
+                      mountPath: /etc/synology
+                      readOnly: true
+                    - name: socket-dir
+                      mountPath: /var/lib/csi/sockets/pluginproxy
+              volumes:
+                - name: client-info
+                  secret:
+                    secretName: client-info-secret
+                - name: socket-dir
+                  emptyDir: {}
